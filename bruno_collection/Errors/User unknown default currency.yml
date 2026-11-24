@@ -1,0 +1,22 @@
+info:
+  name: User unknown default currency
+  type: http
+  seq: 15
+
+http:
+  method: POST
+  url: "{{baseUrl}}/user"
+  body:
+    type: json
+    data: |-
+      {
+        "name": "Ivan",
+        "default_currency": "XXX"
+      }
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5

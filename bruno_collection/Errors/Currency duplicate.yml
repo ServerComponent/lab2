@@ -1,0 +1,22 @@
+info:
+  name: Currency duplicate
+  type: http
+  seq: 13
+
+http:
+  method: POST
+  url: "{{baseUrl}}/currency"
+  body:
+    type: json
+    data: |-
+      {
+        "code": "UAH",
+        "rate": 1
+      }
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5

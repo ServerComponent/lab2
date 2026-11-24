@@ -1,0 +1,22 @@
+info:
+  name: Create user with currency
+  type: http
+  seq: 10
+
+http:
+  method: POST
+  url: "{{baseUrl}}/user"
+  body:
+    type: json
+    data: |-
+      {
+        "name": "Anna",
+        "default_currency": "USD"
+      }
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5

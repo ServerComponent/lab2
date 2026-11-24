@@ -1,0 +1,22 @@
+info:
+  name: Currency bad rate
+  type: http
+  seq: 14
+
+http:
+  method: POST
+  url: "{{baseUrl}}/currency"
+  body:
+    type: json
+    data: |-
+      {
+        "code": "PLN",
+        "rate": -1
+      }
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5

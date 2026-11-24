@@ -1,0 +1,6 @@
+.env
+.git
+.venv
+__pycache__
+*.db
+../../../../../Downloads/lab3/lab3/bruno_additions

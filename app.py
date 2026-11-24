@@ -1,38 +1,24 @@
-from datetime import datetime, timezone
-from decimal import Decimal
-
-from fastapi import FastAPI, HTTPException, Response
+from fastapi import Depends, FastAPI, HTTPException, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-import storage
+import schemas
+from db import get_db
+from models import Category, Currency, Record, User
 
 app = FastAPI(title="Expense Tracker API")
 
-
-class UserCreate(BaseModel):
-    model_config = ConfigDict(str_strip_whitespace=True)
-    name: str = Field(min_length=1)
-
-
-class CategoryCreate(BaseModel):
-    model_config = ConfigDict(str_strip_whitespace=True)
-    name: str = Field(min_length=1)
-
-
-class RecordCreate(BaseModel):
-    user_id: int
-    category_id: int
-    amount: Decimal
-
-
+DEFAULT_CURRENCY_CODE = "UAH"
 
 ERROR_NAMES = {
     400: "invalid_request",
     404: "not_found",
     405: "method_not_allowed",
+    409: "conflict",
 }
 
 
@@ -58,103 +44,186 @@ async def validation_exception_handler(request, exc):
     return error_response(400, "invalid_request", "; ".join(parts))
 
 
-def get_or_404(table: dict, item_id: int, label: str) -> dict:
-    item = table.get(item_id)
+@app.exception_handler(IntegrityError)
+async def integrity_exception_handler(request, exc):
+    return error_response(
+        409, "conflict", "Operation violates a database constraint (e.g. object is still in use)"
+    )
+
+
+def get_or_404(db: Session, model, item_id: int, label: str):
+    item = db.get(model, item_id)
     if item is None:
         raise HTTPException(status_code=404, detail=f"{label} with id {item_id} not found")
     return item
 
 
-
-@app.get("/users")
-def list_users():
-    return list(storage.users.values())
-
-
-@app.get("/user/{user_id}")
-def get_user(user_id: int):
-    return get_or_404(storage.users, user_id, "User")
+def get_currency_by_code(db: Session, code: str) -> Currency:
+    currency = db.scalar(select(Currency).where(Currency.code == code))
+    if currency is None:
+        raise HTTPException(status_code=404, detail=f"Currency with code {code} not found")
+    return currency
 
 
-@app.post("/user", status_code=201)
-def create_user(body: UserCreate):
-    user = {"id": storage.next_id("user"), "name": body.name}
-    storage.users[user["id"]] = user
-    return user
+def user_out(user: User) -> schemas.UserOut:
+    return schemas.UserOut(
+        id=user.id,
+        name=user.name,
+        default_currency_id=user.default_currency_id,
+        default_currency=user.default_currency.code,
+    )
 
 
-@app.delete("/user/{user_id}", status_code=204)
-def delete_user(user_id: int):
-    get_or_404(storage.users, user_id, "User")
-    del storage.users[user_id]
-    for rid in [r["id"] for r in storage.records.values() if r["user_id"] == user_id]:
-        del storage.records[rid]
+def record_out(record: Record) -> schemas.RecordOut:
+    return schemas.RecordOut(
+        id=record.id,
+        user_id=record.user_id,
+        category_id=record.category_id,
+        currency_id=record.currency_id,
+        currency=record.currency.code,
+        amount=record.amount,
+        created_at=record.created_at,
+    )
+
+
+@app.get("/currency", response_model=list[schemas.CurrencyOut])
+def list_currencies(db: Session = Depends(get_db)):
+    return db.scalars(select(Currency).order_by(Currency.id)).all()
+
+
+@app.get("/currency/{currency_id}", response_model=schemas.CurrencyOut)
+def get_currency(currency_id: int, db: Session = Depends(get_db)):
+    return get_or_404(db, Currency, currency_id, "Currency")
+
+
+@app.post("/currency", status_code=201, response_model=schemas.CurrencyOut)
+def create_currency(body: schemas.CurrencyCreate, db: Session = Depends(get_db)):
+    exists = db.scalar(select(Currency.id).where(Currency.code == body.code))
+    if exists is not None:
+        raise HTTPException(status_code=409, detail=f"Currency {body.code} already exists")
+
+    currency = Currency(code=body.code, rate=body.rate)
+    db.add(currency)
+    db.commit()
+    db.refresh(currency)
+    return currency
+
+
+@app.delete("/currency/{currency_id}", status_code=204)
+def delete_currency(currency_id: int, db: Session = Depends(get_db)):
+    currency = get_or_404(db, Currency, currency_id, "Currency")
+    db.delete(currency)
+    db.commit()  # якщо валюта використовується — IntegrityError -> 409
     return Response(status_code=204)
 
 
+@app.get("/users", response_model=list[schemas.UserOut])
+def list_users(db: Session = Depends(get_db)):
+    users = db.scalars(select(User).order_by(User.id)).all()
+    return [user_out(u) for u in users]
 
-@app.get("/category")
-def list_categories():
-    return list(storage.categories.values())
+
+@app.get("/user/{user_id}", response_model=schemas.UserOut)
+def get_user(user_id: int, db: Session = Depends(get_db)):
+    return user_out(get_or_404(db, User, user_id, "User"))
 
 
-@app.post("/category", status_code=201)
-def create_category(body: CategoryCreate):
-    category = {"id": storage.next_id("category"), "name": body.name}
-    storage.categories[category["id"]] = category
+@app.post("/user", status_code=201, response_model=schemas.UserOut)
+def create_user(body: schemas.UserCreate, db: Session = Depends(get_db)):
+    currency = get_currency_by_code(db, body.default_currency or DEFAULT_CURRENCY_CODE)
+
+    user = User(name=body.name, default_currency_id=currency.id)
+    db.add(user)
+    db.commit()
+    db.refresh(user)
+    return user_out(user)
+
+
+@app.delete("/user/{user_id}", status_code=204)
+def delete_user(user_id: int, db: Session = Depends(get_db)):
+    user = get_or_404(db, User, user_id, "User")
+    db.delete(user)  # записи видаляються каскадом
+    db.commit()
+    return Response(status_code=204)
+
+
+@app.get("/category", response_model=list[schemas.CategoryOut])
+def list_categories(db: Session = Depends(get_db)):
+    return db.scalars(select(Category).order_by(Category.id)).all()
+
+
+@app.post("/category", status_code=201, response_model=schemas.CategoryOut)
+def create_category(body: schemas.CategoryCreate, db: Session = Depends(get_db)):
+    category = Category(name=body.name)
+    db.add(category)
+    db.commit()
+    db.refresh(category)
     return category
 
 
 @app.delete("/category/{category_id}", status_code=204)
-def delete_category(category_id: int):
-    get_or_404(storage.categories, category_id, "Category")
-    del storage.categories[category_id]
-    for rid in [r["id"] for r in storage.records.values() if r["category_id"] == category_id]:
-        del storage.records[rid]
+def delete_category(category_id: int, db: Session = Depends(get_db)):
+    category = get_or_404(db, Category, category_id, "Category")
+    db.delete(category)  # записи видаляються каскадом
+    db.commit()
     return Response(status_code=204)
 
 
+# ---------- records ----------
 
-@app.post("/record", status_code=201)
-def create_record(body: RecordCreate):
-    get_or_404(storage.users, body.user_id, "User")
-    get_or_404(storage.categories, body.category_id, "Category")
+@app.post("/record", status_code=201, response_model=schemas.RecordOut)
+def create_record(body: schemas.RecordCreate, db: Session = Depends(get_db)):
+    user = get_or_404(db, User, body.user_id, "User")
+    get_or_404(db, Category, body.category_id, "Category")
 
-    record = {
-        "id": storage.next_id("record"),
-        "user_id": body.user_id,
-        "category_id": body.category_id,
-        "created_at": datetime.now(timezone.utc).isoformat(),
-        "amount": body.amount,
-    }
-    storage.records[record["id"]] = record
-    return record
+    # бізнес-логіка варіанта 1: валюта з запиту або валюта користувача за замовчуванням
+    if body.currency is not None:
+        currency = get_currency_by_code(db, body.currency)
+    else:
+        currency = user.default_currency
+
+    dto = schemas.RecordDTO(
+        user_id=body.user_id,
+        category_id=body.category_id,
+        currency_id=currency.id,
+        amount=body.amount,
+    )
+
+    record = Record(**dto.model_dump())
+    db.add(record)
+    db.commit()
+    db.refresh(record)
+    return record_out(record)
 
 
-@app.get("/record/{record_id}")
-def get_record(record_id: int):
-    return get_or_404(storage.records, record_id, "Record")
+@app.get("/record/{record_id}", response_model=schemas.RecordOut)
+def get_record(record_id: int, db: Session = Depends(get_db)):
+    return record_out(get_or_404(db, Record, record_id, "Record"))
 
 
 @app.delete("/record/{record_id}", status_code=204)
-def delete_record(record_id: int):
-    get_or_404(storage.records, record_id, "Record")
-    del storage.records[record_id]
+def delete_record(record_id: int, db: Session = Depends(get_db)):
+    record = get_or_404(db, Record, record_id, "Record")
+    db.delete(record)
+    db.commit()
     return Response(status_code=204)
 
 
-@app.get("/record")
-def list_records(user_id: int | None = None, category_id: int | None = None):
+@app.get("/record", response_model=list[schemas.RecordOut])
+def list_records(
+    user_id: int | None = None,
+    category_id: int | None = None,
+    db: Session = Depends(get_db),
+):
     if user_id is None and category_id is None:
-        return error_response(
-            400,
-            "invalid_request",
-            "At least one query parameter ('user_id' or 'category_id') is required for filtration",
+        raise HTTPException(
+            status_code=400,
+            detail="At least one query parameter ('user_id' or 'category_id') is required for filtration",
         )
 
-    result = list(storage.records.values())
+    query = select(Record).order_by(Record.id)
     if user_id is not None:
-        result = [r for r in result if r["user_id"] == user_id]
+        query = query.where(Record.user_id == user_id)
     if category_id is not None:
-        result = [r for r in result if r["category_id"] == category_id]
-    return result
+        query = query.where(Record.category_id == category_id)
+    return [record_out(r) for r in db.scalars(query).all()]
