@@ -1,6 +1,6 @@
 from datetime import datetime
 from decimal import Decimal
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import (
     BaseModel,
@@ -66,10 +66,11 @@ class CurrencyOut(BaseModel):
 
 class UserOut(BaseModel):
     id: int
+    username: str
     name: str
+    role: str
     default_currency_id: int
     default_currency: str
-
 
 class CategoryOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
@@ -86,3 +87,20 @@ class RecordOut(BaseModel):
     currency: str
     amount: Money
     created_at: datetime
+
+class RegisterIn(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+    username: str = Field(min_length=3, max_length=50)
+    password: str = Field(min_length=8, max_length=128)
+    default_currency: CurrencyCode | None = None
+
+class LoginIn(BaseModel):
+    username: str
+    password: str
+
+class TokenOut(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+
+class RoleUpdate(BaseModel):
+    role: Literal["user", "auditor", "admin"]
